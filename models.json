@@ -1,0 +1,33 @@
+{
+  "default": "vi_VN-vivos-x_low",
+  "voices": [
+    {
+      "id": "vi_VN-vivos-x_low",
+      "name": "Vivos (nữ, Việt, nhẹ)",
+      "lang": "vi",
+      "quality": "x_low",
+      "note": "Model thử nhanh, ~10–20 MB"
+    },
+    {
+      "id": "vi_VN-25hours_single-low",
+      "name": "25hours (Việt, low)",
+      "lang": "vi",
+      "quality": "low",
+      "note": "Rõ hơn Vivos một chút"
+    },
+    {
+      "id": "en_US-lessac-medium",
+      "name": "Lessac (nữ, Anh Mỹ)",
+      "lang": "en",
+      "quality": "medium",
+      "note": "Giọng tiếng Anh chuẩn Piper"
+    },
+    {
+      "id": "en_US-ryan-medium",
+      "name": "Ryan (nam, Anh Mỹ)",
+      "lang": "en",
+      "quality": "medium",
+      "note": "Giọng nam tiếng Anh"
+    }
+  ]
+}
