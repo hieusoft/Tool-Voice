@@ -2,12 +2,23 @@
 
 Không login, không license, không Colab, không GPU bắt buộc.
 
-## Chạy
+## Giao diện
+
+GUI desktop (PySide6), gọi thẳng `speak.py` — không cần server:
+
+```text
+pip install -r requirements.txt
+python gui.py
+```
+
+4 tab: **Văn bản**, **SRT**, **Hội thoại** (nhiều giọng), **Thư viện** (173 giọng Piper + gói Studio, tải model ngay trong app). Không login.
+
+## CLI
 
 Cần Python 3.10+:
 
 ```text
-pip install piper-tts onnxruntime
+pip install -r requirements.txt
 ```
 
 ```text
@@ -18,10 +29,10 @@ python speak.py --mode text --model ban_mai --text "Xin chào."
 python speak.py --mode srt --model adam1 --srt ..\input.srt
 
 # 3) Hội thoại (nhiều giọng)
-python speak.py --mode dialogue --script examples\hoi_thoai.txt --model adam1 --cast "Nam=adam1,Ngọc Huyền=ban_mai"
+python speak.py --mode dialogue --script examples\hoi_thoai.txt --model adam1 --cast "Nam=adam1,Ngọc Huyền=ngoc_huyen"
 ```
 
-Không ghi `--model` thì dùng mặc định `vi_VN-vivos-x_low`. File ra: `out/<model>.wav`.
+Không ghi `--model` thì dùng mặc định `ngoc_huyen`. File ra: `out/<model>.wav`.
 
 Chọn model khi chạy không tham số:
 
@@ -31,13 +42,13 @@ python speak.py
 
 ## Model
 
-`voices.json` = **173 giọng Piper chính thức**, 54 ngôn ngữ (Hugging Face `rhasspy/piper-voices`).
+Chỉ dùng gói giọng từ Hugging Face dataset `lamyaya88a/video-editor-ngochuyen` (**45 giọng**).
 
 ```text
 python speak.py --list
 python speak.py --list --lang vi
-python speak.py --list --lang en_US
+python speak.py --list --lang en
 ```
 
-Tiếng Việt trên Piper công khai chỉ có 3: `vivos-x_low`, `25hours_single-low`, `vais1000-medium`.
+Model được tải về tự động vào `models/`. Xem/xoá để tiết kiệm dung lượng.
 

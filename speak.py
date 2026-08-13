@@ -1,9 +1,10 @@
 """TTS lõi — Piper, CPU. 3 mode: văn bản · SRT · hội thoại.
+Chỉ dùng gói giọng từ dataset huggingface.co/datasets/lamyaya88a/video-editor-ngochuyen.
 
-  python speak.py --mode text --model ban_mai --text "Xin chào."
+  python speak.py --mode text --model ngoc_huyen --text "Xin chào."
   python speak.py --mode srt --model adam1 --srt ../input.srt
   python speak.py --mode dialogue --script examples/hoi_thoai.txt \\
-      --model adam1 --cast "Nam=adam1,Ngọc Huyền=ban_mai"
+      --model adam1 --cast "Nam=adam1,Ngọc Huyền=ngoc_huyen"
 """
 from __future__ import annotations
 
@@ -11,7 +12,6 @@ import argparse
 import io
 import json
 import re
-import shutil
 import sys
 import wave
 from pathlib import Path
@@ -20,23 +20,13 @@ from urllib.request import urlopen
 HERE = Path(__file__).resolve().parent
 MODELS_DIR = HERE / "models"
 OUT_DIR = HERE / "out"
-CATALOG = HERE / "models.json"
-VOICES_JSON = HERE / "voices.json"  # 173 giọng Piper chính thức
-STUDIO_JSON = HERE / "studio_piper.json"  # gói Voice Studio (HF dataset)
-# Piper chính thức trên Hugging Face
-HF_FMT = (
-    "https://huggingface.co/rhasspy/piper-voices/resolve/main/"
-    "{fam}/{code}/{name}/{qual}/{code}-{name}-{qual}{ext}?download=true"
-)
+STUDIO_JSON = HERE / "studio_piper.json"  # gói giọng Voice Studio (HF dataset)
+CATALOG = HERE / "models.json"  # chứa giọng mặc định
 # Gói .onnx Voice Studio — public dataset
 STUDIO_FMT = (
     "https://huggingface.co/datasets/lamyaya88a/video-editor-ngochuyen"
     "/resolve/main/{name}{ext}?download=true"
 )
-
-
-def load_catalog() -> dict:
-    return json.loads(CATALOG.read_text(encoding="utf-8"))
 
 
 def load_studio() -> list[dict]:
@@ -49,21 +39,16 @@ def studio_ids() -> set[str]:
     return {v["id"] for v in load_studio()}
 
 
-def load_all_voices() -> dict:
-    """Catalog đầy đủ rhasspy/piper-voices (173 giọng, 54 ngôn ngữ)."""
-    if not VOICES_JSON.is_file():
-        return {}
-    return json.loads(VOICES_JSON.read_text(encoding="utf-8"))
+def load_voices() -> dict:
+    """Toàn bộ giọng studio → dict {id: meta}."""
+    return {v["id"]: v for v in load_studio()}
 
 
-def parse_voice_id(voice_id: str) -> dict:
-    # vi_VN-vivos-x_low  → fam=vi, code=vi_VN, name=vivos, qual=x_low
-    parts = voice_id.split("-")
-    if len(parts) < 3:
-        raise ValueError(f"Sai id model: {voice_id} (cần dạng lang-name-quality)")
-    code, name, qual = parts[0], parts[1], "-".join(parts[2:])
-    fam = code.split("_")[0]
-    return {"fam": fam, "code": code, "name": name, "qual": qual, "id": voice_id}
+def load_catalog() -> dict:
+    cat = json.loads(CATALOG.read_text(encoding="utf-8"))
+    cat.setdefault("default", "ngoc_huyen")
+    cat["voices"] = load_studio()
+    return cat
 
 
 def model_paths(voice_id: str) -> tuple[Path, Path]:
@@ -77,81 +62,51 @@ def is_ready(voice_id: str) -> bool:
     return onnx.is_file() and onnx.stat().st_size > 1000 and cfg.is_file()
 
 
-def download(voice_id: str) -> Path:
+def download(voice_id: str, on_progress=None) -> Path:
     MODELS_DIR.mkdir(parents=True, exist_ok=True)
     onnx, cfg = model_paths(voice_id)
-    studio = voice_id in studio_ids()
     for ext, dest in ((".onnx", onnx), (".onnx.json", cfg)):
         if dest.is_file() and dest.stat().st_size > 0:
             print(f"  đã có {dest.name}")
             continue
-        if studio:
-            url = STUDIO_FMT.format(name=voice_id, ext=ext)
-        else:
-            url = HF_FMT.format(ext=ext, **parse_voice_id(voice_id))
+        url = STUDIO_FMT.format(name=voice_id, ext=ext)
         print(f"  tải {dest.name} …")
-        with urlopen(url, timeout=180) as r, open(dest, "wb") as f:
-            shutil.copyfileobj(r, f)
+        tmp = dest.with_suffix(dest.suffix + ".part")
+        try:
+            with urlopen(url, timeout=180) as r, open(tmp, "wb") as f:
+                total = int(r.headers.get("Content-Length") or 0)
+                got = 0
+                while True:
+                    chunk = r.read(256 * 1024)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    got += len(chunk)
+                    if on_progress:
+                        on_progress({"file": dest.name, "got": got, "total": total})
+            tmp.replace(dest)
+        except Exception:
+            if tmp.is_file():
+                tmp.unlink(missing_ok=True)
+            raise
         print(f"  xong {dest.name} ({dest.stat().st_size / 1e6:.1f} MB)")
     return onnx
 
 
-def list_models(lang: str = "") -> None:
-    all_v = load_all_voices()
-    cat = load_catalog()
-    if not all_v:
-        print("Thiếu voices.json — chỉ hiện danh sách ngắn.")
-        for v in cat["voices"]:
-            print(f"  {v['id']}  {v['name']}")
-        return
-
-    items = []
-    for vid, meta in sorted(all_v.items()):
-        code = meta.get("language", {}).get("code", vid.split("-")[0])
-        if lang and not (
-            code.lower().startswith(lang.lower())
-            or vid.lower().startswith(lang.lower().replace("-", "_"))
-        ):
-            continue
-        items.append((vid, meta))
-
-    print(f"Piper chính thức: {len(all_v)} giọng / 54 ngôn ngữ")
-    if lang:
-        print(f"Lọc --lang {lang}: {len(items)} giọng\n")
-    else:
-        print("Dùng --lang vi  (hoặc en_US, de_DE…) để lọc\n")
-
-    current_lang = None
-    n = 0
-    for vid, meta in items:
-        code = meta.get("language", {}).get("code", "")
-        if code != current_lang:
-            current_lang = code
-            native = meta.get("language", {}).get("name_native", "")
-            eng = meta.get("language", {}).get("name_english", "")
-            print(f"\n[{code}] {native} / {eng}")
-        mark = "OK" if is_ready(vid) else "  "
-        q = meta.get("quality", "")
-        name = meta.get("name", "")
-        nspk = meta.get("num_speakers", 1)
-        extra = f"  speakers={nspk}" if nspk and nspk > 1 else ""
-        print(f"  [{mark}] {vid:36}  {name} ({q}){extra}")
-        n += 1
-    print(f"\nTổng hiện: {n}   mặc định: {cat['default']}")
-    print("Tải + đọc:  python speak.py --model <id> --text \"...\"")
-    print("Gói Voice Studio (Ngọc Huyền…):  python speak.py --list-studio")
-
-
-def list_studio() -> None:
+def list_voices(lang: str = "") -> None:
     rows = load_studio()
-    print("Gói Piper Voice Studio")
-    print("Nguồn: huggingface.co/datasets/lamyaya88a/video-editor-ngochuyen")
-    print("(file .onnx public; không phải 3 giọng Piper HF)\n")
+    print("Gói Voice Studio (huggingface.co/datasets/lamyaya88a/video-editor-ngochuyen)")
+    print(f"{len(rows)} giọng.\n")
+    n = 0
     for v in rows:
+        if lang and not (v.get("lang") or "").lower().startswith(lang.lower()):
+            continue
         mark = "OK" if is_ready(v["id"]) else "  "
-        print(f"  [{mark}] {v['id']:24}  {v['name']}  ({v.get('gender','')})")
-    print(f"\n{len(rows)} giọng. Ví dụ:")
-    print("  python speak.py --model ngoc_huyen --text \"Xin chào.\"")
+        g = v.get("gender", "")
+        print(f"  [{mark}] {v['id']:28}  {v['name']}  ({g})")
+        n += 1
+    print(f"\nHiện: {n}   mặc định: {load_catalog()['default']}")
+    print('Ví dụ:  python speak.py --model ngoc_huyen --text "Xin chào."')
 
 
 def parse_srt(path: Path) -> list[tuple[float, float, str]]:
@@ -192,19 +147,43 @@ def _need_piper():
         ) from e
 
 
-def _load_voice(voice_id: str, use_cuda: bool, cache: dict | None = None):
+def _apply_syn(syn, speed: float = 1.0, speaker_id: int | None = None):
+    # Piper: length_scale > 1 = chậm hơn. speed 1.2 → length 0.833
+    try:
+        scale = 1.0 / max(0.5, min(2.0, float(speed) or 1.0))
+        syn.length_scale = scale
+    except Exception:
+        pass
+    if speaker_id is not None:
+        try:
+            syn.speaker_id = int(speaker_id)
+        except Exception:
+            pass
+    return syn
+
+
+def _load_voice(
+    voice_id: str,
+    use_cuda: bool,
+    cache: dict | None = None,
+    speed: float = 1.0,
+    speaker_id: int | None = None,
+):
     from piper import PiperVoice, SynthesisConfig
 
-    if cache is not None and voice_id in cache:
-        return cache[voice_id]
+    key = (voice_id, use_cuda)
+    if cache is not None and key in cache:
+        voice, syn = cache[key]
+        return voice, _apply_syn(syn, speed, speaker_id)
     if not is_ready(voice_id):
         print(f"Chưa có model {voice_id} — đang tải…")
         download(voice_id)
     onnx, cfg = model_paths(voice_id)
     print(f"Load {onnx.name} (CPU{'/CUDA' if use_cuda else ''})…")
-    pair = (PiperVoice.load(onnx, config_path=cfg, use_cuda=use_cuda), SynthesisConfig())
+    syn = _apply_syn(SynthesisConfig(), speed, speaker_id)
+    pair = (PiperVoice.load(onnx, config_path=cfg, use_cuda=use_cuda), syn)
     if cache is not None:
-        cache[voice_id] = pair
+        cache[key] = pair
     return pair
 
 
@@ -226,26 +205,50 @@ def _write_wav(path: Path, sr: int, pcm: bytes) -> None:
         wf.writeframes(pcm)
 
 
-def synthesize(voice_id: str, text: str, out_wav: Path, use_cuda: bool = False) -> Path:
+def synthesize(
+    voice_id: str,
+    text: str,
+    out_wav: Path,
+    use_cuda: bool = False,
+    speed: float = 1.0,
+    speaker_id: int | None = None,
+    on_progress=None,
+) -> Path:
     _need_piper()
-    voice, syn = _load_voice(voice_id, use_cuda)
+    if on_progress:
+        on_progress({"stage": "load", "message": f"Load {voice_id}"})
+    voice, syn = _load_voice(voice_id, use_cuda, speed=speed, speaker_id=speaker_id)
+    if on_progress:
+        on_progress({"stage": "synth", "current": 1, "total": 1})
     sr, pcm = _synth_text(voice, syn, text)
     _write_wav(out_wav, sr, pcm)
     print(f"[văn bản] {out_wav} ({out_wav.stat().st_size / 1024:.0f} KB)")
     return out_wav
 
 
-def synthesize_srt(voice_id: str, srt_path: Path, out_wav: Path, use_cuda: bool = False) -> Path:
+def synthesize_srt(
+    voice_id: str,
+    srt_path: Path,
+    out_wav: Path,
+    use_cuda: bool = False,
+    speed: float = 1.0,
+    speaker_id: int | None = None,
+    on_progress=None,
+) -> Path:
     cues = parse_srt(srt_path)
     if not cues:
-        raise SystemExit(f"Không đọc được cue nào từ {srt_path}")
+        raise ValueError(f"Không đọc được cue nào từ {srt_path}")
     print(f"[SRT] {srt_path.name}: {len(cues)} câu")
     _need_piper()
-    voice, syn = _load_voice(voice_id, use_cuda)
+    if on_progress:
+        on_progress({"stage": "load", "message": f"Load {voice_id}"})
+    voice, syn = _load_voice(voice_id, use_cuda, speed=speed, speaker_id=speaker_id)
     chunks: list[tuple[float, bytes, int]] = []
     sr = None
     for i, (start, end, text) in enumerate(cues, 1):
         print(f"  [{i}/{len(cues)}] {start:.2f}s  {text[:60]}")
+        if on_progress:
+            on_progress({"stage": "synth", "current": i, "total": len(cues), "text": text[:60]})
         sr, audio = _synth_text(voice, syn, text)
         chunks.append((start, audio, sr))
 
@@ -290,7 +293,7 @@ def parse_dialogue(text: str) -> list[tuple[str, str]]:
 
 
 def parse_cast(items: list[str]) -> dict[str, str]:
-    """'Nam=adam1,Ngọc Huyền=ban_mai' hoặc nhiều lần --cast."""
+    """'Nam=adam1,Ngọc Huyền=ngoc_huyen' hoặc nhiều lần --cast."""
     out: dict[str, str] = {}
     for blob in items:
         for part in blob.split(","):
@@ -311,10 +314,12 @@ def synthesize_dialogue(
     out_wav: Path,
     use_cuda: bool = False,
     gap_sec: float = 0.35,
+    speed: float = 1.0,
+    on_progress=None,
 ) -> Path:
     turns = parse_dialogue(script)
     if not turns:
-        raise SystemExit("Kịch bản trống (cần dòng dạng Tên: lời)")
+        raise ValueError("Kịch bản trống (cần dòng dạng Tên: lời)")
     speakers = sorted({s for s, _ in turns if s})
     print(f"[hội thoại] {len(turns)} lượt · nhân vật: {', '.join(speakers) or '(không tên)'}")
     for s in speakers:
@@ -326,7 +331,15 @@ def synthesize_dialogue(
     gap = b""
     for i, (spk, line) in enumerate(turns, 1):
         vid = cast.get(spk, default_voice) if spk else default_voice
-        voice, syn = _load_voice(vid, use_cuda, cache)
+        if on_progress:
+            on_progress({
+                "stage": "synth",
+                "current": i,
+                "total": len(turns),
+                "text": f"{spk or '?'}: {line[:50]}",
+                "voice": vid,
+            })
+        voice, syn = _load_voice(vid, use_cuda, cache, speed=speed)
         print(f"  [{i}/{len(turns)}] {spk or '?'}: {line[:50]}")
         sr, audio = _synth_text(voice, syn, line)
         if not gap:
@@ -341,10 +354,7 @@ def synthesize_dialogue(
 
 
 def pick_interactive(cat: dict) -> str:
-    list_models(lang="vi")
-    print("\nGợi ý nhanh (models.json):")
-    for i, v in enumerate(cat["voices"], 1):
-        print(f"  {i}. {v['id']}  — {v['name']}")
+    list_voices()
     raw = input("\nGõ id model (Enter = mặc định): ").strip()
     return raw or cat["default"]
 
@@ -352,9 +362,8 @@ def pick_interactive(cat: dict) -> str:
 def main() -> None:
     cat = load_catalog()
     ap = argparse.ArgumentParser(description="TTS lõi (Piper, CPU)")
-    ap.add_argument("--list", action="store_true", help="Liệt kê toàn bộ model Piper")
-    ap.add_argument("--list-studio", action="store_true", help="Liệt kê gói Ngọc Huyền / Ban Mai…")
-    ap.add_argument("--lang", default="", help="Lọc ngôn ngữ khi --list (vi, en_US, …)")
+    ap.add_argument("--list", action="store_true", help="Liệt kê toàn bộ giọng studio")
+    ap.add_argument("--lang", default="", help="Lọc ngôn ngữ khi --list (vi, en, …)")
     ap.add_argument("--download", metavar="ID", help="Chỉ tải model, không đọc")
     ap.add_argument(
         "--mode",
@@ -362,7 +371,7 @@ def main() -> None:
         default="auto",
         help="văn bản / srt / hội thoại (auto = đoán theo --srt/--script/--text)",
     )
-    ap.add_argument("--model", default="", help="Giọng mặc định (id Piper hoặc gói studio)")
+    ap.add_argument("--model", default="", help="Giọng mặc định (id studio)")
     ap.add_argument("--text", default="", help="Văn bản, hoặc kịch bản hội thoại dán thẳng")
     ap.add_argument("--srt", default="", help="File .srt")
     ap.add_argument("--script", default="", help="File .txt kịch bản hội thoại (Tên: lời)")
@@ -370,21 +379,18 @@ def main() -> None:
         "--cast",
         action="append",
         default=[],
-        help='Gán giọng: "Nam=adam1,Ngọc Huyền=ban_mai" (lặp được)',
+        help='Gán giọng: "Nam=adam1,Ngọc Huyền=ngoc_huyen" (lặp được)',
     )
     ap.add_argument("--out", default="", help="Đường dẫn WAV ra")
     ap.add_argument("--cuda", action="store_true", help="Thử GPU (không bắt buộc)")
     args = ap.parse_args()
 
     if args.list:
-        list_models(lang=args.lang)
+        list_voices(lang=args.lang)
         return
-    if args.list_studio:
-        list_studio()
-        return
-    known = set(load_all_voices()) | {v["id"] for v in cat["voices"]} | studio_ids()
+    known = studio_ids()
     if args.model and args.model not in known:
-        print(f"Cảnh báo: {args.model} không có trong catalog — vẫn thử tải.")
+        print(f"Cảnh báo: {args.model} không có trong studio — vẫn thử tải.")
     if args.download:
         download(args.download)
         return

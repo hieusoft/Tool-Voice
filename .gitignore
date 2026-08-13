@@ -1,7 +1,9 @@
 models/*.onnx
 models/*.onnx.json
+models/*.part
 out/*.wav
 __pycache__/
 *.pyc
 .venv/
 venv/
+opencode.json
